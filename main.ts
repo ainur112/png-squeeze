@@ -10,8 +10,8 @@ import { Worker } from 'node:worker_threads';
 
 const INPUT = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUTPUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const EFFORT = { chain: 1800, iterations: 28 };
-const WORKERS = Math.max(1, Math.min(8, availableParallelism()));
+const EFFORT = { chain: 320, iterations: 6 };
+const WORKERS = Math.max(1, Math.min(2, availableParallelism()));
 
 const queue = readdirSync(INPUT).sort();
 let running = 0;
