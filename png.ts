@@ -177,6 +177,15 @@ export function filterByProgram(samples, width, height, bpp, penalty) {
   // Four-byte hashes of the rows already chosen: a window that LZ77 will meet again is worth a
   // discount, which is what keeps soft shadows and repeated glyphs matching across rows.
   const seenHash = new Uint8Array(1 << 18);
+  // Index data codes best as raw bytes: filter 0 keeps horizontal runs intact for LZ77, while a
+  // Sub/Up filter breaks the run into a pair of equal deltas.
+  if (bpp === 1) {
+    for (let y = 0; y < height; y++) {
+      all[y * (byteWidth + 1)] = 0;
+      all.set(samples.subarray(y * byteWidth, (y + 1) * byteWidth), y * (byteWidth + 1) + 1);
+    }
+    return all;
+  }
   const refresh = () => {
     for (let v = 0; v < 256; v++) bits[v] = Math.log2(seen / global[v]);
   };

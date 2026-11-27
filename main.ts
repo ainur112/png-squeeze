@@ -39,9 +39,12 @@ function squeeze(id) {
 
   let best = null;
   for (const { candidate, variant } of shortlist) {
-    const stream = bestDeflate(variant.data, hard
-      ? { chain: variant.data.length > 1_200_000 ? 12 : 28, iterations: variant.data.length > 1_200_000 ? 4 : 5, bpp: candidate.bpp, stride: width * candidate.bpp }
-      : { chain: 12, iterations: 3, bpp: candidate.bpp, stride: width * candidate.bpp });
+    const stream = bestDeflate(variant.data, {
+      chain: hard ? 448 : 192,
+      iterations: hard ? 12 : 8,
+      bpp: candidate.bpp,
+      stride: width * candidate.bpp,
+    });
     const chunks = [['IHDR', ihdrOf(width, height, candidate.type)]];
     if (candidate.plte) chunks.push(['PLTE', candidate.plte]);
     if (candidate.trns) chunks.push(['tRNS', candidate.trns]);

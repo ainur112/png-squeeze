@@ -251,7 +251,7 @@ export function buildCandidates(rgba, width, height, analysis) {
     const variants = [];
     const small = form.bpp === 1;
     // Index images keep byte-exact runs, so the plain filters are enough there.
-    const options = form.bpp === 1 ? [0, 1, 2] : [0, 1, 2, 4, 9];
+    const options = form.bpp === 1 ? [0, 1, 2] : [1, 2, 4, 9];
     for (const option of options) {
       const data = option <= 4
         ? filterAll(form.samples, width, height, form.bpp, option)
@@ -265,7 +265,7 @@ export function buildCandidates(rgba, width, height, analysis) {
       bytes: deflateSync(variant.data, { level: form.bpp >= 3 ? 5 : SCREEN_LEVEL }).length,
     }));
     scored.sort((a, b) => a.bytes - b.bytes);
-    candidates.push({ ...form, variants: scored.slice(0, 2) });
+    candidates.push({ ...form, variants: scored.slice(0, 1) });
   }
   return candidates;
 }

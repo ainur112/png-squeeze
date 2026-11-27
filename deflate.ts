@@ -11,7 +11,7 @@ const HASH_SIZE = 1 << 15;
 const CHAIN_SMALL = 12;
 const CHAIN_BIG = 8;
 const BLOCK = 1024 * 1024;
-const CHUNK = 32768;
+const CHUNK = 1572864;
 const ITER_SMALL = 2;
 const ITER_BIG = 1;
 const MAX_BITS = 15;
@@ -278,23 +278,114 @@ function probeList(options) {
 
 const hash3 = (data, p) => ((data[p] << 10) ^ (data[p + 1] << 5) ^ data[p + 2]) & (HASH_SIZE - 1);
 
-function parseOptimal(data, litCost, lenCost, distCost, chain, probes) {
+// deflate.ts — a deterministic optimal-parse deflate (zopfli-shaped): hash-chain match finding, an
+// iterative minimum-bit LZ77 parser driven by the previous iteration's Huffman lengths, Huffman
+// blocks split over the symbol stream, and length-limited codes. Every loop is bounded by fixed
+// counts, never by the clock, so a second run writes the same bytes.
+
+/** Cached match table: fixed slots per position, so the hash chains are walked once. */
+const SLOTS = 18;
+
+/**
+ * Walk every hash chain once and record what the DP needs: the nearest distance per short length,
+ * the longest match and its nearest distance. Probing is the expensive half of the parse, so this
+ * runs once per stream instead of once per iteration.
+ */
+function buildMatches(data, chain, probes) {
   const n = data.length;
   const aligned = data.byteOffset % 4 === 0 ? data : data.slice();
   const words = new Uint32Array(aligned.buffer, aligned.byteOffset, aligned.length >>> 2);
   const wordLimit = words.length;
   const head = new Int32Array(HASH_SIZE).fill(-1);
   const prev = new Int32Array(n).fill(-1);
-  const cap = CHUNK + MAX_MATCH + 8;
-  const cost = new Float64Array(cap);
-  const stepLen = new Uint16Array(cap);
-  const stepDist = new Uint16Array(cap);
-  const byLenCost = new Float64Array(MAX_MATCH + 1);
-  const byLenDist = new Uint16Array(MAX_MATCH + 1);
-  const candList = new Int32Array(64);
-  const tokens = [];
+  const dist = new Uint16Array(n * SLOTS);
+  const candList = new Int32Array(4096);
 
-  for (let start = 0; start < n; start += CHUNK) {
+  for (let p = 0; p < n; p++) {
+    const base = p * SLOTS;
+    dist.fill(0, base, base + SLOTS);
+    if (p + 2 < n) {
+      const h = hash3(data, p);
+      prev[p] = head[h];
+      head[h] = p;
+    }
+    let count = 0;
+    for (let probe = 0; probe < probes.length; probe++) {
+      const at = p - probes[probe];
+      if (at >= 0 && p - at <= WINDOW) candList[count++] = at;
+    }
+    const limit = Math.min(MAX_MATCH, n - p);
+    // A stride probe that already runs long enough means the hash chain adds little at this
+    // position; skipping it is most of the finder's speed on flat panels and shadows.
+    let probeBest = 0;
+    for (let index = 0; index < count; index++) {
+      const other = candList[index];
+      let len = 0;
+      while (len < limit && data[other + len] === data[p + len] && len < 28) len++;
+      if (len > probeBest) probeBest = len;
+    }
+    if (probeBest < 24) {
+      let cand = prev[p];
+      let depth = 0;
+      while (cand >= 0 && p - cand <= WINDOW && depth++ < chain && count < candList.length) {
+        candList[count++] = cand;
+        cand = prev[cand];
+      }
+    }
+    const wordAt = p >>> 2;
+    const headWord = words[wordAt] ?? 0;
+    const shift = p & 3;
+    let maxLen = 0;
+    for (let index = 0; index < count; index++) {
+      const other = candList[index];
+      let len = 0;
+      if ((other & 3) === shift && (words[other >>> 2] ?? 0) === headWord) {
+        const fromWord = other >>> 2;
+        len = 4 - shift;
+        while (len + 4 <= limit && fromWord + ((len + shift) >>> 2) < wordLimit
+          && words[fromWord + ((len + shift) >>> 2)] === words[wordAt + ((len + shift) >>> 2)]) len += 4;
+        while (len < limit && data[other + len] === data[p + len]) len++;
+      } else {
+        while (len < limit && data[other + len] === data[p + len]) len++;
+      }
+      if (len < MIN_MATCH) continue;
+      const short = len > 17 ? 17 : len;
+      for (let take = MIN_MATCH; take <= short; take++) {
+        const slot = base + take - MIN_MATCH;
+        if (dist[slot] === 0) dist[slot] = p - other;
+      }
+      if (len > maxLen) {
+        maxLen = len;
+        dist[base + SLOTS - 2] = len;
+        dist[base + SLOTS - 1] = p - other;
+      }
+      if (len >= 128) break;
+    }
+  }
+  return { dist };
+}
+
+function makeScratch(n) {
+  const cap = CHUNK + MAX_MATCH + 8;
+  return {
+    cost: new Float64Array(cap),
+    stepLen: new Uint16Array(cap),
+    stepDist: new Uint16Array(cap),
+    tokens: new Int32Array((n + 1) * 3),
+  };
+}
+
+function parseCached(data, litCost, lenCost, distCost, cache, scratch) {
+  const n = data.length;
+  const dist = cache.dist;
+  const { cost, stepLen, stepDist, tokens } = scratch;
+  let cursor = tokens.length;
+
+  const chunkStarts = [];
+  for (let start = 0; start < n; start += CHUNK) chunkStarts.push(start);
+
+  for (let chunk = chunkStarts.length - 1; chunk >= 0; chunk--) {
+    const start = chunkStarts[chunk];
     const end = Math.min(n, start + CHUNK);
     const m = end - start;
     cost.fill(Infinity, 0, m + 1);
@@ -303,83 +394,43 @@ function parseOptimal(data, litCost, lenCost, distCost, chain, probes) {
     for (let off = 0; off < m; off++) {
       const p = start + off;
       if (cost[off] === Infinity) continue;
-      if (p + 2 < n) {
-        const h = hash3(data, p);
-        prev[p] = head[h];
-        head[h] = p;
-      }
-      byLenCost.fill(Infinity, MIN_MATCH, MAX_MATCH + 1);
       const base = cost[off];
-      let maxLen = 0;
-      // Fixed stride probes first: on a screenshot the useful matches are the pixel and the rows
-      // above, which a short hash chain would often miss.
-      let count = 0;
-      for (let probe = 0; probe < probes.length; probe++) {
-        const at = p - probes[probe];
-        if (at >= 0 && p - at <= WINDOW) candList[count++] = at;
-      }
-      let cand = prev[p];
-      let depth = 0;
-      while (cand >= 0 && p - cand <= WINDOW && depth++ < chain && count < candList.length) {
-        candList[count++] = cand;
-        cand = prev[cand];
-      }
-      const limit = Math.min(MAX_MATCH, n - p);
-      const wordAt = p >>> 2;
-      const headWord = words[wordAt] ?? 0;
-      const shift = p & 3;
-      for (let index = 0; index < count; index++) {
-        const other = candList[index];
-        const distanceCost = distCost[p - other];
-        if (distanceCost >= byLenCost[MIN_MATCH] - lenCost[MIN_MATCH] && maxLen >= MAX_MATCH) continue;
-        let len = 0;
-        if ((other & 3) === shift && (words[other >>> 2] ?? 0) === headWord) {
-          const fromWord = other >>> 2;
-          len = 4 - shift;
-          while (len + 4 <= limit && fromWord + ((len + shift) >>> 2) < wordLimit
-            && words[fromWord + ((len + shift) >>> 2)] === words[wordAt + ((len + shift) >>> 2)]) len += 4;
-          while (len < limit && data[other + len] === data[p + len]) len++;
-        } else {
-          while (len < limit && data[other + len] === data[p + len]) len++;
-        }
-        if (len >= MIN_MATCH) {
-          const longer = len > maxLen;
-          if (longer) maxLen = len;
-          if (longer || distanceCost <= byLenCost[MIN_MATCH] - lenCost[MIN_MATCH]) {
-            const upto = len > 48 ? 48 : len;
-            for (let take = MIN_MATCH; take <= upto; take++) {
-              const value = lenCost[take] + distanceCost;
-              if (value < byLenCost[take]) { byLenCost[take] = value; byLenDist[take] = p - other; }
-            }
-            if (len > 48) {
-              const value = lenCost[len] + distanceCost;
-              if (value < byLenCost[len]) { byLenCost[len] = value; byLenDist[len] = p - other; }
-            }
-          }
-          if (len >= 128) break;
-        }
-      }
-      for (let take = MIN_MATCH; take <= maxLen; take++) {
-        const arrival = base + byLenCost[take];
+      const slots = p * SLOTS;
+      const maxLen = dist[slots + SLOTS - 2];
+      let reached = 0;
+      for (let take = MIN_MATCH; take <= 17; take++) {
+        const d = dist[slots + take - MIN_MATCH];
+        if (d === 0) break;
+        const arrival = base + lenCost[take] + distCost[d];
         const at = off + take;
-        if (at <= m && arrival < cost[at]) { cost[at] = arrival; stepLen[at] = take; stepDist[at] = byLenDist[take]; }
+        if (arrival < cost[at]) { cost[at] = arrival; stepLen[at] = take; stepDist[at] = d; }
+        reached = take;
       }
+      // Cold slots: the whole band up to 32, then every eighth length, then the longest match and
+      // one byte short of it (a glyph edge rarely lands on the maximum).
+      const far = dist[slots + SLOTS - 1];
+      for (let take = 18; take <= maxLen; take++) {
+        if (take > 32 && take < maxLen - 1 && take % 2 !== 0) continue;
+        const at = off + take;
+        if (at > m) break;
+        const arrival = base + lenCost[take] + distCost[far];
+        if (arrival < cost[at]) { cost[at] = arrival; stepLen[at] = take; stepDist[at] = far; }
+      }
+      void reached;
       const litArrival = base + litCost[data[p]];
       if (litArrival < cost[off + 1]) { cost[off + 1] = litArrival; stepLen[off + 1] = 0; }
     }
 
-    // Backtrack this chunk: a match may run past the chunk end, so steps are clipped to it.
-    const reversed = [];
     let at = m;
     while (at > 0) {
       const len = Math.min(stepLen[at], at);
-      if (len === 0) { reversed.push(data[start + at - 1], 0, 0); at -= 1; }
-      else { reversed.push(0, len, stepDist[at]); at -= len; }
+      if (len === 0) { cursor -= 3; tokens[cursor] = data[start + at - 1]; tokens[cursor + 1] = 0; tokens[cursor + 2] = 0; at -= 1; }
+      else { cursor -= 3; tokens[cursor] = 0; tokens[cursor + 1] = len; tokens[cursor + 2] = stepDist[at]; at -= len; }
     }
-    for (let i = reversed.length - 3; i >= 0; i -= 3) tokens.push(reversed[i], reversed[i + 1], reversed[i + 2]);
   }
-  return tokens;
+  return tokens.subarray(cursor);
 }
+
 function greedyTokens(data, chain) {
   const out = [];
   const head = new Int32Array(HASH_SIZE).fill(-1);
@@ -422,7 +473,15 @@ function greedyTokens(data, chain) {
 }
 
 /** Code-cost model for the current token list, used to price the next parse. */
-function costsFor(tokens) {
+function makeCosts() {
+  return {
+    litCost: new Float32Array(256),
+    lenCost: new Float32Array(MAX_MATCH + 1),
+    distCost: new Float32Array(WINDOW + 1),
+  };
+}
+
+function costsFor(tokens, into) {
   // Every symbol starts at count 1, as zopfli does: an unseen symbol then costs a real code length
   // instead of a flat ceiling, so the next parse can still choose it.
   const litlen = new Float64Array(288).fill(1);
@@ -438,11 +497,9 @@ function costsFor(tokens) {
   if (globalThis.__hist) globalThis.__hist(litlen, dist, tokens);
   const litLengths = lengthsOf(litlen, MAX_BITS);
   const distLengths = lengthsOf(dist, MAX_BITS);
-  const litCost = new Float64Array(256);
+  const { litCost, lenCost, distCost } = into;
   for (let i = 0; i < 256; i++) litCost[i] = litLengths[i] || MAX_BITS;
-  const lenCost = new Float64Array(MAX_MATCH + 1);
   for (let len = MIN_MATCH; len <= MAX_MATCH; len++) lenCost[len] = (litLengths[257 + lengthCode[len]] || MAX_BITS) + lengthExtraBits[len];
-  const distCost = new Float64Array(WINDOW + 1);
   for (let d = 1; d <= WINDOW; d++) distCost[d] = (distLengths[distCode[d]] || MAX_BITS) + distExtraBits[d];
   return { litCost, lenCost, distCost };
 }
@@ -517,6 +574,7 @@ function exactBlockBits(lit, dist, extra) {
  * pair that saves the most bits (a shorter header beating the extra distribution) until none does.
  */
 function splitRanges(tokens) {
+  if (globalThis.__oneBlock) return [[0, tokens.length]];
   const chunks = chunkHistograms(tokens, 8192);
   if (chunks.length < 2) return [[0, tokens.length]];
   const cost = chunks.map((chunk) => exactBlockBits(chunk.lit, chunk.dist, chunk.extra));
@@ -599,16 +657,20 @@ function zlibWrap(raw, data) {
  * than two bytes, three passes stop improving, or the iteration cap is hit.
  */
 function parseConverged(data, chain, iterations, probes) {
+  const cache = buildMatches(data, chain, probes);
+  const scratch = makeScratch(data.length);
   let tokens = greedyTokens(data, chain);
-  let costs = costsFor(tokens);
+  const costs = makeCosts();
+  const fresh = makeCosts();
+  costsFor(tokens, costs);
   let bestTokens = tokens;
   let best = tokenBits(tokens, costs);
   let previousBits = best;
   let flat = 0;
   let worse = 0;
   for (let iteration = 0; iteration < iterations; iteration++) {
-    tokens = parseOptimal(data, costs.litCost, costs.lenCost, costs.distCost, chain, probes);
-    const fresh = costsFor(tokens);
+    tokens = parseCached(data, costs.litCost, costs.lenCost, costs.distCost, cache, scratch);
+    costsFor(tokens, fresh);
     const bits = tokenBits(tokens, fresh);
     if (bits <= best) { best = bits; bestTokens = tokens; worse = 0; } else worse++;
     if (iteration >= 2 && previousBits - bits <= 48) { if (++flat >= 1) break; } else flat = 0;
@@ -618,13 +680,17 @@ function parseConverged(data, chain, iterations, probes) {
       for (let i = 0; i < costs.litCost.length; i++) costs.litCost[i] = (costs.litCost[i] + fresh.litCost[i]) / 2;
       for (let i = 0; i < costs.lenCost.length; i++) costs.lenCost[i] = (costs.lenCost[i] + fresh.lenCost[i]) / 2;
       for (let i = 0; i < costs.distCost.length; i++) costs.distCost[i] = (costs.distCost[i] + fresh.distCost[i]) / 2;
-    } else costs = fresh;
+    } else {
+      costs.litCost.set(fresh.litCost);
+      costs.lenCost.set(fresh.lenCost);
+      costs.distCost.set(fresh.distCost);
+    }
   }
   return { tokens: bestTokens, bits: best };
 }
 
 /** The optimal parser's raw stream alone, for local measurement. */
-export function optimalRaw(data, chainOverride, iterOverride) {
+export function optimalRaw(data, chainOverride, iterOverride, options = {}) {
   const big = data.length > 600_000;
   const chain = chainOverride ?? (big ? CHAIN_BIG : CHAIN_SMALL);
   const iterations = iterOverride ?? (big ? ITER_BIG : ITER_SMALL);
