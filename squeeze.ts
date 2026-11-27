@@ -33,8 +33,9 @@ export function squeeze(input, id, effort) {
   let best = null;
   for (const { candidate, variant } of shortlist) {
     const stream = bestDeflate(variant.data, {
-      chain: effort.chain,
-      iterations: effort.iterations,
+      // Big streams get fewer passes so the small, cheap ones can have more.
+      chain: variant.data.length > 1_200_000 ? effort.chain : effort.chain * 2,
+      iterations: variant.data.length > 1_200_000 ? effort.iterations : effort.iterations * 2,
       bpp: candidate.bpp,
       stride: width * candidate.bpp,
     });
