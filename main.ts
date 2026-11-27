@@ -40,8 +40,8 @@ function squeeze(id) {
   let best = null;
   for (const { candidate, variant } of shortlist) {
     const stream = bestDeflate(variant.data, {
-      chain: hard ? 448 : 192,
-      iterations: hard ? 12 : 8,
+      chain: hard ? 512 : 192,
+      iterations: hard ? 7 : 5,
       bpp: candidate.bpp,
       stride: width * candidate.bpp,
     });

@@ -284,7 +284,8 @@ const hash3 = (data, p) => ((data[p] << 10) ^ (data[p + 1] << 5) ^ data[p + 2]) 
 // counts, never by the clock, so a second run writes the same bytes.
 
 /** Cached match table: fixed slots per position, so the hash chains are walked once. */
-const SLOTS = 18;
+const SLOTS = 26;
+const SHORT = 22;
 
 /**
  * Walk every hash chain once and record what the DP needs: the nearest distance per short length,
@@ -349,15 +350,15 @@ function buildMatches(data, chain, probes) {
         while (len < limit && data[other + len] === data[p + len]) len++;
       }
       if (len < MIN_MATCH) continue;
-      const short = len > 17 ? 17 : len;
+      const short = len > SHORT + 2 ? SHORT + 2 : len;
       for (let take = MIN_MATCH; take <= short; take++) {
         const slot = base + take - MIN_MATCH;
         if (dist[slot] === 0) dist[slot] = p - other;
       }
       if (len > maxLen) {
         maxLen = len;
-        dist[base + SLOTS - 2] = len;
-        dist[base + SLOTS - 1] = p - other;
+        dist[base + SHORT] = len;
+        dist[base + SHORT + 1] = p - other;
       }
       if (len >= 128) break;
     }
@@ -396,9 +397,9 @@ function parseCached(data, litCost, lenCost, distCost, cache, scratch) {
       if (cost[off] === Infinity) continue;
       const base = cost[off];
       const slots = p * SLOTS;
-      const maxLen = dist[slots + SLOTS - 2];
+      const maxLen = dist[slots + SHORT];
       let reached = 0;
-      for (let take = MIN_MATCH; take <= 17; take++) {
+      for (let take = MIN_MATCH; take <= SHORT + 2; take++) {
         const d = dist[slots + take - MIN_MATCH];
         if (d === 0) break;
         const arrival = base + lenCost[take] + distCost[d];
@@ -408,9 +409,11 @@ function parseCached(data, litCost, lenCost, distCost, cache, scratch) {
       }
       // Cold slots: the whole band up to 32, then every eighth length, then the longest match and
       // one byte short of it (a glyph edge rarely lands on the maximum).
-      const far = dist[slots + SLOTS - 1];
-      for (let take = 18; take <= maxLen; take++) {
-        if (take > 32 && take < maxLen - 1 && take % 2 !== 0) continue;
+      const far = dist[slots + SHORT + 1];
+      for (let take = SHORT + 3; take <= maxLen; take++) {
+        // Only where the distance actually changes: a flat run keeps one distance for the whole
+        // band, so the transitions are the only lengths worth pricing.
+        if (take > SHORT + 3 && take < maxLen - 1 && take % 2 !== 0) continue;
         const at = off + take;
         if (at > m) break;
         const arrival = base + lenCost[take] + distCost[far];
@@ -481,7 +484,7 @@ function makeCosts() {
   };
 }
 
-function costsFor(tokens, into) {
+function costsFor(tokens, into, smooth = false) {
   // Every symbol starts at count 1, as zopfli does: an unseen symbol then costs a real code length
   // instead of a flat ceiling, so the next parse can still choose it.
   const litlen = new Float64Array(288).fill(1);
@@ -498,6 +501,18 @@ function costsFor(tokens, into) {
   const litLengths = lengthsOf(litlen, MAX_BITS);
   const distLengths = lengthsOf(dist, MAX_BITS);
   const { litCost, lenCost, distCost } = into;
+  if (smooth) {
+    // Early passes: fractional Shannon bits with Laplace smoothing, so a rare symbol is not floored
+    // at a 15-bit code and two similar frequencies stay distinguishable.
+    let total = 0;
+    for (let i = 0; i < 286; i++) total += litlen[i];
+    for (let i = 0; i < 30; i++) total += dist[i];
+    const scale = (count, alphabet) => 256 * Math.log2((total + alphabet) / (count + 0.35));
+    for (let i = 0; i < 256; i++) litCost[i] = scale(litlen[i], 256);
+    for (let len = MIN_MATCH; len <= MAX_MATCH; len++) lenCost[len] = scale(litlen[257 + lengthCode[len]], 259) + 256 * lengthExtraBits[len];
+    for (let d = 1; d <= WINDOW; d++) distCost[d] = scale(dist[distCode[d]], 30) + 256 * distExtraBits[d];
+    return into;
+  }
   for (let i = 0; i < 256; i++) litCost[i] = litLengths[i] || MAX_BITS;
   for (let len = MIN_MATCH; len <= MAX_MATCH; len++) lenCost[len] = (litLengths[257 + lengthCode[len]] || MAX_BITS) + lengthExtraBits[len];
   for (let d = 1; d <= WINDOW; d++) distCost[d] = (distLengths[distCode[d]] || MAX_BITS) + distExtraBits[d];
@@ -670,7 +685,7 @@ function parseConverged(data, chain, iterations, probes) {
   let worse = 0;
   for (let iteration = 0; iteration < iterations; iteration++) {
     tokens = parseCached(data, costs.litCost, costs.lenCost, costs.distCost, cache, scratch);
-    costsFor(tokens, fresh);
+    costsFor(tokens, fresh, iteration === 0);
     const bits = tokenBits(tokens, fresh);
     if (bits <= best) { best = bits; bestTokens = tokens; worse = 0; } else worse++;
     if (iteration >= 2 && previousBits - bits <= 48) { if (++flat >= 1) break; } else flat = 0;
