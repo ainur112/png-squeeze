@@ -333,3 +333,46 @@ export function filterByZlibSearch(samples, width, height, bpp) {
   }
   return out;
 }
+
+/**
+ * Hybrid-entropy row filter: a first Paeth pass prices each byte under a global model, then each
+ * row picks the filter minimising 0.7 of that global cost plus 0.3 of its own entropy. It keeps the
+ * cross-row byte agreement that per-row zlib search breaks on soft shadows.
+ */
+export function filterByHybridEntropy(samples, width, height, bpp) {
+  const byteWidth = width * bpp;
+  const stride = byteWidth + 1;
+  const all = new Uint8Array(stride * height);
+  const row = new Uint8Array(byteWidth);
+  const global = new Float64Array(256).fill(1);
+  for (let y = 0; y < height; y++) {
+    filterRow(4, samples, y * byteWidth, y * byteWidth - byteWidth, byteWidth, bpp, all, y * stride);
+    for (let x = 0; x < byteWidth; x++) global[all[y * stride + 1 + x]]++;
+  }
+  let total = 0;
+  for (let i = 0; i < 256; i++) total += global[i];
+  const globalCost = new Float64Array(256);
+  for (let i = 0; i < 256; i++) globalCost[i] = -Math.log2(global[i] / total);
+  const hist = new Uint32Array(256);
+  for (let y = 0; y < height; y++) {
+    let best = Infinity;
+    let bestKind = 0;
+    for (let kind = 0; kind <= 4; kind++) {
+      filterRow(kind, samples, y * byteWidth, y * byteWidth - byteWidth, byteWidth, bpp, all, y * stride);
+      hist.fill(0);
+      let cost = 0;
+      for (let x = 0; x < byteWidth; x++) {
+        const value = all[y * stride + 1 + x];
+        hist[value]++;
+        cost += globalCost[value];
+      }
+      let entropy = 0;
+      for (let i = 0; i < 256; i++) if (hist[i]) entropy -= (hist[i] / byteWidth) * Math.log2(hist[i] / byteWidth);
+      const score = 0.7 * cost + 0.3 * entropy * byteWidth;
+      if (score < best) { best = score; bestKind = kind; }
+    }
+    if (bestKind !== 0) filterRow(bestKind, samples, y * byteWidth, y * byteWidth - byteWidth, byteWidth, bpp, all, y * stride);
+    void row;
+  }
+  return all;
+}

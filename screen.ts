@@ -3,7 +3,7 @@
 // filtered several ways. Every candidate is measured by zlib, the two smallest go on to the optimal
 // deflate.
 import { deflateSync } from 'node:zlib';
-import { filterAll, filterByProgram, filterByZlibSearch } from './png.ts';
+import { filterAll, filterByProgram, filterByZlibSearch, filterByHybridEntropy } from './png.ts';
 
 const SCREEN_LEVEL = 3;
 
@@ -251,7 +251,7 @@ export function buildCandidates(rgba, width, height, analysis) {
     const variants = [];
     const small = form.bpp === 1;
     // Index images keep byte-exact runs, so the plain filters are enough there.
-    const options = form.bpp === 1 ? [0, 1, 2] : [1, 2, 4, 9];
+    const options = form.bpp === 1 ? [0, 1, 2] : [1, 2, 4, 9, 10];
     for (const option of options) {
       const data = option <= 4
         ? filterAll(form.samples, width, height, form.bpp, option)
