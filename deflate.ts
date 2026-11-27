@@ -512,9 +512,17 @@ function costsFor(tokens, into, smooth = false) {
     for (let d = 1; d <= WINDOW; d++) distCost[d] = scale(dist[distCode[d]], 30) + 256 * distExtraBits[d];
     return into;
   }
-  for (let i = 0; i < 256; i++) litCost[i] = litLengths[i] || MAX_BITS;
-  for (let len = MIN_MATCH; len <= MAX_MATCH; len++) lenCost[len] = (litLengths[257 + lengthCode[len]] || MAX_BITS) + lengthExtraBits[len];
-  for (let d = 1; d <= WINDOW; d++) distCost[d] = (distLengths[distCode[d]] || MAX_BITS) + distExtraBits[d];
+  // An unseen symbol costs one bit more than the longest code actually in use, rather than a flat
+  // 15 bits, so a distance bucket missing from the greedy seed can still be explored later.
+  let maxLit = 1;
+  for (let i = 0; i < 286; i++) if (litLengths[i] > maxLit) maxLit = litLengths[i];
+  let maxDist = 1;
+  for (let i = 0; i < 30; i++) if (distLengths[i] > maxDist) maxDist = distLengths[i];
+  const litFloor = Math.min(MAX_BITS, maxLit + 1);
+  const distFloor = Math.min(MAX_BITS, maxDist + 1);
+  for (let i = 0; i < 256; i++) litCost[i] = litLengths[i] || litFloor;
+  for (let len = MIN_MATCH; len <= MAX_MATCH; len++) lenCost[len] = (litLengths[257 + lengthCode[len]] || litFloor) + lengthExtraBits[len];
+  for (let d = 1; d <= WINDOW; d++) distCost[d] = (distLengths[distCode[d]] || distFloor) + distExtraBits[d];
   return { litCost, lenCost, distCost };
 }
 
