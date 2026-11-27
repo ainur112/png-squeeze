@@ -398,14 +398,14 @@ function parseCached(data, litCost, lenCost, distCost, cache, scratch) {
       const base = cost[off];
       const slots = p * SLOTS;
       const maxLen = dist[slots + SHORT];
-      let reached = 0;
+      // Only where the distance changes: a flat run holds one distance for its whole band, and
+      // pricing every length in it is the same transition repeated.
       for (let take = MIN_MATCH; take <= SHORT + 2; take++) {
         const d = dist[slots + take - MIN_MATCH];
         if (d === 0) break;
         const arrival = base + lenCost[take] + distCost[d];
         const at = off + take;
         if (arrival < cost[at]) { cost[at] = arrival; stepLen[at] = take; stepDist[at] = d; }
-        reached = take;
       }
       // Cold slots: the whole band up to 32, then every eighth length, then the longest match and
       // one byte short of it (a glyph edge rarely lands on the maximum).
@@ -419,7 +419,6 @@ function parseCached(data, litCost, lenCost, distCost, cache, scratch) {
         const arrival = base + lenCost[take] + distCost[far];
         if (arrival < cost[at]) { cost[at] = arrival; stepLen[at] = take; stepDist[at] = far; }
       }
-      void reached;
       const litArrival = base + litCost[data[p]];
       if (litArrival < cost[off + 1]) { cost[off + 1] = litArrival; stepLen[off + 1] = 0; }
     }
