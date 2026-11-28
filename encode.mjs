@@ -164,6 +164,76 @@ export function filterDp(samples, width, height, bpp) {
   return raw;
 }
 
+// per 32-row segment, the uniform filter whose zlib -4 trial (after the 32 KiB already written) is smallest
+const SEGMENT_ROWS = 32;
+export function filterSegments(samples, width, height, bpp) {
+  const stride = width * bpp;
+  const raw = new Uint8Array(height * (stride + 1));
+  const trial = Array.from({ length: 5 }, () => new Uint8Array(stride));
+  const scores = new Float64Array(5);
+  for (let y0 = 0; y0 < height; y0 += SEGMENT_ROWS) {
+    const y1 = Math.min(height, y0 + SEGMENT_ROWS);
+    for (let t = 0; t < 5; t++) {
+      let bytes = 0;
+      const dict = raw.subarray(Math.max(0, y0 * (stride + 1) - 32768), y0 * (stride + 1));
+      const opts = dict.length === 0 ? { level: 4, memLevel: 9 } : { level: 4, memLevel: 9, dictionary: dict };
+      for (let y = y0; y < y1; y++) {
+        filterRow(t, samples.subarray(y * stride, (y + 1) * stride), y === 0 ? null : samples.subarray((y - 1) * stride, y * stride), bpp, trial[t]);
+        bytes += deflateSync(trial[t], opts).length;
+      }
+      scores[t] = bytes;
+    }
+    let pick = 0;
+    for (let t = 1; t < 5; t++) if (scores[t] < scores[pick]) pick = t;
+    for (let y = y0; y < y1; y++) {
+      const at = y * (stride + 1);
+      raw[at] = pick;
+      filterRow(pick, samples.subarray(y * stride, (y + 1) * stride), y === 0 ? null : samples.subarray((y - 1) * stride, y * stride), bpp, raw.subarray(at + 1, at + 1 + stride));
+    }
+  }
+  return raw;
+}
+
+// per segment, the filter the real parser likes: every candidate segment is scored by a cheap kernel pass over the
+// 8 KiB already written plus the segment itself
+const ENGINE_ROWS = 64;
+const ENGINE_CONTEXT = 8192;
+export async function filterSegmentsEngine(samples, width, height, bpp) {
+  const stride = width * bpp;
+  const raw = new Uint8Array(height * (stride + 1));
+  const trial = Array.from({ length: 5 }, () => new Uint8Array(stride));
+  const effort = { depth: 6, iterations: 1, paretoK: 4, bpp, stride };
+  for (let y0 = 0; y0 < height; y0 += ENGINE_ROWS) {
+    const y1 = Math.min(height, y0 + ENGINE_ROWS);
+    const at0 = y0 * (stride + 1);
+    const ctx = Math.max(0, at0 - ENGINE_CONTEXT);
+    let pick = 0;
+    let best = Infinity;
+    for (let t = 0; t < 5; t++) {
+      const buf = new Uint8Array((y1 - y0) * (stride + 1));
+      for (let y = y0; y < y1; y++) {
+        const at = (y - y0) * (stride + 1);
+        buf[at] = t;
+        filterRow(t, samples.subarray(y * stride, (y + 1) * stride), y === 0 ? null : samples.subarray((y - 1) * stride, y * stride), bpp, buf.subarray(at + 1, at + 1 + stride));
+      }
+      const probe = new Uint8Array(raw.subarray(ctx, at0).length + buf.length);
+      probe.set(raw.subarray(ctx, at0), 0);
+      probe.set(buf, at0 - ctx);
+      const size = (await compressWasm(probe, effort)).length;
+      if (size < best) {
+        best = size;
+        pick = t;
+      }
+    }
+    for (let y = y0; y < y1; y++) {
+      const at = y * (stride + 1);
+      raw[at] = pick;
+      filterRow(pick, samples.subarray(y * stride, (y + 1) * stride), y === 0 ? null : samples.subarray((y - 1) * stride, y * stride), bpp, raw.subarray(at + 1, at + 1 + stride));
+    }
+  }
+  return raw;
+}
+
 // every row one fixed filter, or the DP's per-row choice
 export function filterVariants(samples, width, height, bpp, palette) {
   const out = [];
@@ -191,24 +261,37 @@ const FINAL = { level: 9, memLevel: 9, strategy: constants.Z_DEFAULT_STRATEGY, c
 // effort by stream size: the small index streams get the deep chains, the big RGBA ones stay shallow
 // shortcut: one fixed ladder, retune once the wall is measured in the sandbox mirror
 function effortFor(size) {
-  if (size < 700_000) return { depth: 384, iterations: 3, paretoK: 8 };
-  if (size < 1_500_000) return { depth: 224, iterations: 3, paretoK: 8 };
-  return { depth: 128, iterations: 3, paretoK: 8 };
+  if (size < 700_000) return { depth: 512, iterations: 4, paretoK: 8 };
+  if (size < 1_500_000) return { depth: 256, iterations: 3, paretoK: 8 };
+  return { depth: 160, iterations: 3, paretoK: 8 };
 }
 
 // the screen's cheap zlib of every form, then the full parse of the best two: the smaller stream wins
 export async function encode(rgba, width, height) {
-  const candidates = [];
+  // every form, its fixed-filter variants, its per-row DP and its per-segment choice: the cheap screen keeps one
+  // stream per form, then the real zlib -9 of those two picks the form that gets the full parse
+  const finalists = [];
   for (const form of formsOf(rgba)) {
     const chunks = (form.plte === null ? 0 : 12 + form.plte.length) + (form.trns === null ? 0 : 12 + form.trns.length);
+    let pick = null;
     for (const raw of filterVariants(form.samples, width, height, form.bpp, form.colourType === 3)) {
-      candidates.push({ form, raw, chunks, screen: deflateSync(raw, SCREEN).length + sumOf(raw) / 1e6 });
+      const screen = deflateSync(raw, SCREEN).length + chunks;
+      if (pick === null || screen < pick.screen) pick = { form, raw, chunks, screen };
     }
+    const seg = filterSegments(form.samples, width, height, form.bpp);
+    const segScreen = deflateSync(seg, SCREEN).length + chunks;
+    if (segScreen < pick.screen) pick = { form, raw: seg, chunks, screen: segScreen };
+    const engine = await filterSegmentsEngine(form.samples, width, height, form.bpp);
+    const engineScreen = deflateSync(engine, SCREEN).length + chunks;
+    if (engineScreen < pick.screen) pick = { form, raw: engine, chunks, screen: engineScreen };
+    pick.trial = deflateSync(pick.raw, FINAL).length + chunks;
+    finalists.push(pick);
   }
-  candidates.sort((a, b) => a.screen - b.screen);
+  if (process.env.EDBG) console.log("forms", finalists.map((f) => f.form.colourType + ":" + f.trial).join(" "));
+  finalists.sort((a, b) => a.trial - b.trial);
   let best = null;
-  for (const c of candidates.slice(0, 2)) {
-    const effort = effortFor(c.raw.length);
+  for (const c of finalists.slice(0, 1)) {
+    const effort = { ...effortFor(c.raw.length), bpp: c.form.bpp, stride: width * c.form.bpp };
     const own = await compressWasm(c.raw, effort);
     const zlib = new Uint8Array(deflateSync(c.raw, FINAL));
     const idat = own.length < zlib.length ? own : zlib;

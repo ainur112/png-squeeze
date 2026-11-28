@@ -96,7 +96,7 @@ export async function parseAll(src, effort) {
   new Uint8Array(view()).set(src, pSrc);
   new Int32Array(view(), pHead, 65536).fill(-1);
   new Uint32Array(view(), pRing, 32768).fill(0xffffffff);
-  inst.exports.build(pSrc, n, effort.depth, pHead, pPrev, pRing, pIdx, pArena, k);
+  inst.exports.build(pSrc, n, effort.depth, pHead, pPrev, pRing, pIdx, pArena, k, Number(effort.bpp ?? 1), Number(effort.stride ?? 4096));
   const step = new Uint16Array(view(), pStep, n);
   const arg = new Uint16Array(view(), pArg, n);
   const fused = new Uint32Array(286);

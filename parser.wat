@@ -149,7 +149,7 @@
 
   ;; the whole forward pass: for every position the Pareto frontier of (length, nearest distance), at most K points
   (export "build" (func $build))
-  (func $build (param $src i32) (param $n i32) (param $depth i32) (param $head i32) (param $prev i32) (param $ring i32) (param $idx i32) (param $arena i32) (param $kmax i32) (result i32)
+  (func $build (param $src i32) (param $n i32) (param $depth i32) (param $head i32) (param $prev i32) (param $ring i32) (param $idx i32) (param $arena i32) (param $kmax i32) (param $bpp i32) (param $stride i32) (result i32)
     (local $i i32)
     (local $h i32)
     (local $p i32)
@@ -218,8 +218,297 @@
         local.set $start
         i32.const 2
         local.set $best
+        ;; explicit probe at a geometric distance
+        i32.const 1
+        local.set $dist
+        local.get $dist
+        i32.const 1
+        i32.ge_s
+        if
+          local.get $i
+          local.get $dist
+          i32.ge_s
+          if
+            local.get $src
+            local.get $i
+            local.get $i
+            local.get $dist
+            i32.sub
+            local.get $cap
+            call $eq
+            local.tee $len
+            local.get $best
+            i32.gt_s
+            if
+              local.get $arena
+              local.get $at
+              i32.const 4
+              i32.mul
+              i32.add
+              local.get $dist
+              i32.const 16
+              i32.shl
+              local.get $len
+              i32.or
+              i32.store
+              local.get $at
+              i32.const 1
+              i32.add
+              local.set $at
+              local.get $len
+              local.set $best
+            end
+            local.get $at
+            local.get $start
+            i32.sub
+            local.get $kmax
+            i32.ge_s
+            local.get $len
+            local.get $cap
+            i32.ge_s
+            i32.or
+            if
+              local.get $n
+              i32.const 3
+              i32.sub
+              local.set $i
+            end
+          end
+        end
+        ;; explicit probe at a geometric distance
+        local.get $bpp
+        local.set $dist
+        local.get $dist
+        i32.const 1
+        i32.ge_s
+        if
+          local.get $i
+          local.get $dist
+          i32.ge_s
+          if
+            local.get $src
+            local.get $i
+            local.get $i
+            local.get $dist
+            i32.sub
+            local.get $cap
+            call $eq
+            local.tee $len
+            local.get $best
+            i32.gt_s
+            if
+              local.get $arena
+              local.get $at
+              i32.const 4
+              i32.mul
+              i32.add
+              local.get $dist
+              i32.const 16
+              i32.shl
+              local.get $len
+              i32.or
+              i32.store
+              local.get $at
+              i32.const 1
+              i32.add
+              local.set $at
+              local.get $len
+              local.set $best
+            end
+            local.get $at
+            local.get $start
+            i32.sub
+            local.get $kmax
+            i32.ge_s
+            local.get $len
+            local.get $cap
+            i32.ge_s
+            i32.or
+            if
+              local.get $n
+              i32.const 3
+              i32.sub
+              local.set $i
+            end
+          end
+        end
+        ;; explicit probe at a geometric distance
+        local.get $stride local.get $bpp i32.sub
+        local.set $dist
+        local.get $dist
+        i32.const 1
+        i32.ge_s
+        if
+          local.get $i
+          local.get $dist
+          i32.ge_s
+          if
+            local.get $src
+            local.get $i
+            local.get $i
+            local.get $dist
+            i32.sub
+            local.get $cap
+            call $eq
+            local.tee $len
+            local.get $best
+            i32.gt_s
+            if
+              local.get $arena
+              local.get $at
+              i32.const 4
+              i32.mul
+              i32.add
+              local.get $dist
+              i32.const 16
+              i32.shl
+              local.get $len
+              i32.or
+              i32.store
+              local.get $at
+              i32.const 1
+              i32.add
+              local.set $at
+              local.get $len
+              local.set $best
+            end
+            local.get $at
+            local.get $start
+            i32.sub
+            local.get $kmax
+            i32.ge_s
+            local.get $len
+            local.get $cap
+            i32.ge_s
+            i32.or
+            if
+              local.get $n
+              i32.const 3
+              i32.sub
+              local.set $i
+            end
+          end
+        end
+        ;; explicit probe at a geometric distance
+        local.get $stride
+        local.set $dist
+        local.get $dist
+        i32.const 1
+        i32.ge_s
+        if
+          local.get $i
+          local.get $dist
+          i32.ge_s
+          if
+            local.get $src
+            local.get $i
+            local.get $i
+            local.get $dist
+            i32.sub
+            local.get $cap
+            call $eq
+            local.tee $len
+            local.get $best
+            i32.gt_s
+            if
+              local.get $arena
+              local.get $at
+              i32.const 4
+              i32.mul
+              i32.add
+              local.get $dist
+              i32.const 16
+              i32.shl
+              local.get $len
+              i32.or
+              i32.store
+              local.get $at
+              i32.const 1
+              i32.add
+              local.set $at
+              local.get $len
+              local.set $best
+            end
+            local.get $at
+            local.get $start
+            i32.sub
+            local.get $kmax
+            i32.ge_s
+            local.get $len
+            local.get $cap
+            i32.ge_s
+            i32.or
+            if
+              local.get $n
+              i32.const 3
+              i32.sub
+              local.set $i
+            end
+          end
+        end
+        ;; explicit probe at a geometric distance
+        local.get $stride local.get $bpp i32.add
+        local.set $dist
+        local.get $dist
+        i32.const 1
+        i32.ge_s
+        if
+          local.get $i
+          local.get $dist
+          i32.ge_s
+          if
+            local.get $src
+            local.get $i
+            local.get $i
+            local.get $dist
+            i32.sub
+            local.get $cap
+            call $eq
+            local.tee $len
+            local.get $best
+            i32.gt_s
+            if
+              local.get $arena
+              local.get $at
+              i32.const 4
+              i32.mul
+              i32.add
+              local.get $dist
+              i32.const 16
+              i32.shl
+              local.get $len
+              i32.or
+              i32.store
+              local.get $at
+              i32.const 1
+              i32.add
+              local.set $at
+              local.get $len
+              local.set $best
+            end
+            local.get $at
+            local.get $start
+            i32.sub
+            local.get $kmax
+            i32.ge_s
+            local.get $len
+            local.get $cap
+            i32.ge_s
+            i32.or
+            if
+              local.get $n
+              i32.const 3
+              i32.sub
+              local.set $i
+            end
+          end
+        end
         local.get $depth
         local.set $chain
+        local.get $best
+        local.get $cap
+        i32.lt_s
+        if
         local.get $head
         local.get $h
         i32.const 4
@@ -311,6 +600,7 @@
           end
         end
         ;; insert this position
+        end
         local.get $src
         local.get $i
         local.get $n
