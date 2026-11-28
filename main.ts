@@ -30,7 +30,9 @@ const samePixels = (a, b) => a.length === b.length && a.every((v, i) => v === b[
 for (const id of readdirSync(I).sort()) {
   const image = decodePng(new Uint8Array(readFileSync(join(I, id, 'image.png'))));
   if (!image.ok) throw new Error(`${id}/image.png: ${image.why}`);
+  const t0 = Date.now();
   let png = await encode(image.rgba, image.width, image.height);
+  console.log(id, 'encode ms', Date.now() - t0);
   const back = decodePng(png, { width: image.width, height: image.height });
   if (!back.ok || !samePixels(back.rgba, image.rgba)) png = fallback(image.rgba, image.width, image.height);
   mkdirSync(join(O, id), { recursive: true });

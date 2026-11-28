@@ -1,0 +1,12 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { decodePng } from './png.mjs';
+import { formsOf, filterVariants, filterDp, filterSegments, filterSegmentsEngine } from './encode.mjs';
+const img = decodePng(new Uint8Array(readFileSync(process.argv[2])));
+const form = formsOf(img.rgba)[0];
+const dir = process.argv[3];
+const variants = filterVariants(form.samples, img.width, img.height, form.bpp, form.colourType === 3);
+for (let i = 0; i < variants.length; i++) writeFileSync(`${dir}/v${i}.bin`, variants[i]);
+writeFileSync(`${dir}/dp.bin`, filterDp(form.samples, img.width, img.height, form.bpp));
+writeFileSync(`${dir}/seg.bin`, filterSegments(form.samples, img.width, img.height, form.bpp));
+writeFileSync(`${dir}/eng.bin`, await filterSegmentsEngine(form.samples, img.width, img.height, form.bpp));
+console.log('form', form.colourType, 'variants', variants.length);

@@ -73,19 +73,66 @@ function costs(freqLit, freqLen, freqDist, quantized) {
 
 export { costs };
 
-// build the arena once, then run the DP iterations over it and return the token path
-export async function parseAll(src, effort) {
+// a forward pass only, priced by a flat literal/match estimate: how filter candidates are ranked, without the DP
+export async function scoreWasm(src, effort) {
   const inst = await kernel();
   const n = src.length;
-  const k = Number(effort.paretoK ?? 8);
-  const need = n * (1 + 4 + 4 + 4 + 8 + 2 + 2) + k * n * 4 + (65536 + 32768 + 32768 + 32768) * 4 + (32769 + 256 + 259) * 4 + 65536;
+  const k = Number(effort.paretoK ?? 4);
+  const need = n * (1 + 4 + 4 + 4) + (k + 6) * n * 4 + (65536 + 32768 + 32768) * 4 + 65536;
+  if (process.env.EDBG) console.log("  score n", n, "need", need, "have", inst.exports.memory.buffer.byteLength);
   const take = reserve(inst, need);
   const pSrc = take(n + 16);
   const pHead = take(65536 * 4);
   const pPrev = take(32768 * 4);
   const pRing = take(32768 * 4);
   const pIdx = take((n + 1) * 4);
-  const pArena = take(k * n * 4 + 32);
+  const pArena = take((k + 6) * n * 4 + 32);
+  const view = () => inst.exports.memory.buffer;
+  new Uint8Array(view()).set(src, pSrc);
+  inst.exports.reset(pHead, pPrev, pRing);
+  const end = inst.exports.build(pSrc, n, effort.depth, pHead, pPrev, pRing, pIdx, pArena, k, Number(effort.bpp ?? 1), Number(effort.stride ?? 4096));
+  const idx = new Uint32Array(view(), pIdx, n + 1);
+  const arena = new Uint32Array(view(), pArena, Math.max(1, end));
+  let bits = 0;
+  let at = 0;
+  for (let i = 0; i < n; i++) {
+    const from = idx[i];
+    const to = idx[i + 1];
+    if (to === from) {
+      bits += 9;
+      at++;
+      continue;
+    }
+    let len = arena[to - 1] & 0xffff;
+    if (len > n - i) len = n - i;
+    if (len < 1) {
+      // shortcut: a zero-length arena pair would walk the cursor backwards forever; treat it as a literal
+      bits += 9;
+      at++;
+      continue;
+    }
+    bits += 6 + 4; // a match: length plus distance symbol, roughly
+    at += len;
+    i += len - 1;
+  }
+  void at;
+  return bits;
+}
+
+// build the arena once, then run the DP iterations over it and return the token path
+export async function parseAll(src, effort) {
+  const inst = await kernel();
+  const n = src.length;
+  const k = Number(effort.paretoK ?? 8);
+  const need = n * (1 + 4 + 4 + 4 + 8 + 2 + 2) + (k + 6) * n * 4 + (65536 + 32768 + 32768 + 32768) * 4 + (32769 + 256 + 259) * 4 + 65536;
+  if (process.env.EDBG) console.log("  score n", n, "need", need, "have", inst.exports.memory.buffer.byteLength);
+  const take = reserve(inst, need);
+  const pSrc = take(n + 16);
+  const pHead = take(65536 * 4);
+  const pPrev = take(32768 * 4);
+  const pRing = take(32768 * 4);
+  const pIdx = take((n + 1) * 4);
+  const pArena = take((k + 6) * n * 4 + 32);
   const pCost = take((n + 1) * 8);
   const pStep = take(n * 2);
   const pArg = take(n * 2);
@@ -94,8 +141,7 @@ export async function parseAll(src, effort) {
   const pDistCost = take(32769 * 4);
   const view = () => inst.exports.memory.buffer;
   new Uint8Array(view()).set(src, pSrc);
-  new Int32Array(view(), pHead, 65536).fill(-1);
-  new Uint32Array(view(), pRing, 32768).fill(0xffffffff);
+  inst.exports.reset(pHead, pPrev, pRing);
   inst.exports.build(pSrc, n, effort.depth, pHead, pPrev, pRing, pIdx, pArena, k, Number(effort.bpp ?? 1), Number(effort.stride ?? 4096));
   const step = new Uint16Array(view(), pStep, n);
   const arg = new Uint16Array(view(), pArg, n);
@@ -117,6 +163,12 @@ export async function parseAll(src, effort) {
       const part = [];
       for (let i = from; i < to; ) {
         const how = step[i];
+        if (how < 1 || how > to - i) {
+          // shortcut: a zero/invalid DP step would stall the cursor; a literal is always valid
+          part.push([0, src[i]]);
+          i++;
+          continue;
+        }
         part.push(how === 1 ? [0, src[i]] : [how, arg[i]]);
         i += how;
       }

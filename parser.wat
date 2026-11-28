@@ -1,5 +1,22 @@
 (module
   (memory (export "memory") 1)
+  (global $steps (mut i32) (i32.const 0))
+  (export "reset" (func $reset))
+  (func $reset (param $head i32) (param $prev i32) (param $ring i32)
+    local.get $head
+    i32.const 255
+    i32.const 262144
+    memory.fill
+    local.get $prev
+    i32.const 255
+    i32.const 131072
+    memory.fill
+    local.get $ring
+    i32.const 255
+    i32.const 131072
+    memory.fill
+    i32.const 0
+    global.set $steps)
 
   ;; how far two positions agree, at most cap; eight bytes a step
   (func $eq (param $src i32) (param $i i32) (param $p i32) (param $cap i32) (result i32)
@@ -168,6 +185,22 @@
         i32.sub
         i32.gt_s
         br_if $done
+        global.get $steps
+        i32.const 1
+        i32.add
+        global.set $steps
+        global.get $steps
+        i32.const 40000000
+        i32.gt_s
+        br_if $done
+        global.get $steps
+        i32.const 1
+        i32.add
+        global.set $steps
+        global.get $steps
+        i32.const 40000000
+        i32.gt_s
+        br_if $done
         local.get $src
         local.get $i
         i32.add
@@ -263,10 +296,6 @@
             i32.sub
             local.get $kmax
             i32.ge_s
-            local.get $len
-            local.get $cap
-            i32.ge_s
-            i32.or
             if
               local.get $n
               i32.const 3
@@ -320,10 +349,6 @@
             i32.sub
             local.get $kmax
             i32.ge_s
-            local.get $len
-            local.get $cap
-            i32.ge_s
-            i32.or
             if
               local.get $n
               i32.const 3
@@ -377,10 +402,6 @@
             i32.sub
             local.get $kmax
             i32.ge_s
-            local.get $len
-            local.get $cap
-            i32.ge_s
-            i32.or
             if
               local.get $n
               i32.const 3
@@ -434,10 +455,6 @@
             i32.sub
             local.get $kmax
             i32.ge_s
-            local.get $len
-            local.get $cap
-            i32.ge_s
-            i32.or
             if
               local.get $n
               i32.const 3
@@ -491,10 +508,6 @@
             i32.sub
             local.get $kmax
             i32.ge_s
-            local.get $len
-            local.get $cap
-            i32.ge_s
-            i32.or
             if
               local.get $n
               i32.const 3
