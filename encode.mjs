@@ -287,10 +287,11 @@ export async function filterSegmentsEngine(samples, width, height, bpp) {
 
 // grok's suggestion: a global filter-sequence DP whose transition cost is the zlib size of the row given the
 // previous row's filtered bytes (a cheap proxy for cross-row LZ77 matches). 3 filters, level 3, bounded cost.
-export function filterViterbi(samples, width, height, bpp) {
+export function filterViterbi(samples, width, height, bpp, typesArg, levelArg) {
   const stride = width * bpp;
   const raw = new Uint8Array(height * (stride + 1));
-  const types = [0, 2, 4];
+  const types = typesArg ?? [0, 2, 4];
+  const level = levelArg ?? 3;
   const variants = types.map(() => new Uint8Array(stride));
   let prevVariants = null;
   let best = new Float64Array(types.length).fill(0);
@@ -306,8 +307,8 @@ export function filterViterbi(samples, width, height, bpp) {
       for (let t = 0; t < types.length; t++) {
         if (!prevVariants && u !== 0) continue;
         const bits = prevVariants
-          ? deflateSync(variants[t], { level: 3, dictionary: dict }).length
-          : deflateSync(variants[t], { level: 3 }).length;
+          ? deflateSync(variants[t], { level, dictionary: dict }).length
+          : deflateSync(variants[t], { level }).length;
         const cost = (u === t ? 0 : 1) + bits;
         const total = best[u] + cost;
         if (total < next[t]) { next[t] = total; from[y * types.length + t] = u; }
@@ -370,7 +371,10 @@ export async function encode(rgba, width, height) {
   // every form, its fixed-filter variants, its per-row DP and its per-segment choice: the cheap screen keeps one
   // stream per form, then the real zlib -9 of those two picks the form that gets the full parse
   const finalists = [];
+  const info = analyse(rgba);
   for (const form of formsOf(rgba)) {
+    // shortcut: a large palette of grey levels loses to plain 8-bit grey once filtering and zopfli are priced
+    if (form.colourType === 3 && info.grey && form.plte.length / 3 > 64) continue;
     const chunks = (form.plte === null ? 0 : 12 + form.plte.length) + (form.trns === null ? 0 : 12 + form.trns.length);
     let pick = null;
     for (const raw of filterVariants(form.samples, width, height, form.bpp, form.colourType === 3)) {
@@ -382,7 +386,8 @@ export async function encode(rgba, width, height) {
     // shortcut: zlib screening under-rates the engine's mixed filters; within 2% prefer them, zopfli exploits their matches
     if (engineScreen <= pick.screen * 1.02) pick = { form, raw: engine, chunks, screen: engineScreen };
     // shortcut: grok's global filter DP wins on rich/alpha streams, the segment engine wins on flat/palette ones
-    const vit = form.colourType === 3 ? null : filterViterbi(form.samples, width, height, form.bpp);
+    const greyVit = info.grey && info.colours && info.colours.length > 210;
+    const vit = form.colourType === 3 ? null : filterViterbi(form.samples, width, height, form.bpp, greyVit ? [0, 1, 2, 3, 4] : undefined, greyVit ? 5 : undefined);
     if (vit && form.colourType === 6) {
       // shortcut: a near-uniform Viterbi sequence (few switches) makes zopfli far slower; keep the screened stream
       const stride = width * form.bpp;
@@ -392,7 +397,7 @@ export async function encode(rgba, width, height) {
     }
     if (vit && pick.vit !== false) {
       const vitScreen = deflateSync(vit, SCREEN).length + chunks;
-      if (vitScreen <= engineScreen * 0.97) pick = { form, raw: vit, chunks, screen: vitScreen, vit: true };
+      if (greyVit || vitScreen <= engineScreen * 0.97) pick = { form, raw: vit, chunks, screen: vitScreen, vit: true };
     }
     pick.trial = deflateSync(pick.raw, FINAL).length + chunks;
     finalists.push(pick);
