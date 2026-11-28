@@ -1,0 +1,22 @@
+import { readFileSync } from 'node:fs';
+import { LADDER } from './kernel.mjs';
+const { instance: inst } = await WebAssembly.instantiate(readFileSync('./parser.wasm'), {});
+const n = 1871;
+const src = new Uint8Array(n);
+for (let i = 0; i < n; i++) src[i] = (i * 37 + (i >> 5)) & 0xff;
+const ln = LADDER.length;
+inst.exports.memory.grow(64);
+const mem = new Uint8Array(inst.exports.memory.buffer);
+let at = 0;
+const take = (b) => { const p = at; at += (b + 15) & ~15; return p; };
+const pSrc = take(n), pHead = take(65536 * 4), pPrev = take(n * 4), pLadder = take(ln * 2), pTable = take(n * ln * 2), pLongest = take(n * 2), pLongestDist = take(n * 2);
+mem.set(src, pSrc);
+mem.set(new Uint8Array(LADDER.buffer), pLadder);
+new Int32Array(inst.exports.memory.buffer, pHead, 65536).fill(-1);
+inst.exports.build(pSrc, n, 32, pHead, pPrev, pLadder, ln, pTable, pLongest, pLongestDist);
+const table = new Uint16Array(inst.exports.memory.buffer, pTable, n * ln);
+const i = 1870;
+const row = [...table.subarray(i * ln, (i + 1) * ln)];
+console.log('row', row);
+console.log('longest', new Uint16Array(inst.exports.memory.buffer, pLongest, n)[i], 'dist', new Uint16Array(inst.exports.memory.buffer, pLongestDist, n)[i]);
+for (const [k, d] of row.entries()) if (d) { let L = 0; const Ls = LADDER[k]; while (L < 258 && src[i - d + L] === src[i + L]) L++; if (L < Ls) console.log('OVERSTATED slot', k, 'len', Ls, 'dist', d, 'true', L); }

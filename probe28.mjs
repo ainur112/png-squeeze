@@ -1,0 +1,18 @@
+import { readFileSync } from 'node:fs';
+const n = 40000;
+const src = new Uint8Array(n);
+for (let i = 0; i < n; i++) src[i] = (i * 37 + (i >> 5)) & 0xff;
+const { instance: inst } = await WebAssembly.instantiate(readFileSync('./parser.wasm'), {});
+inst.exports.memory.grow(1200);
+const mem = inst.exports.memory.buffer;
+const pSrc = 0, pHead = n, pPrev = pHead + 65536 * 4, pTable = pPrev + n * 4, pLongest = pTable + n * 518, pLongestDist = pLongest + n * 2;
+new Uint8Array(mem).set(src, pSrc);
+new Int32Array(mem, pHead, 65536).fill(-1);
+inst.exports.insertAll(pSrc, n, pHead, pPrev);
+inst.exports.matches(pSrc, 0, 200, 32, pHead, pPrev, pTable, pLongest, pLongestDist, n);
+console.log('gTab', inst.exports.gTab(), 'gBase', inst.exports.gBase(), 'last addr', inst.exports.lastAddr(), 'table ptr', pTable, 'fills', inst.exports.fills());
+const w = new Uint16Array(mem);
+const hits = [];
+for (let k = pLongestDist >> 1; k < w.length && hits.length < 10; k++) if (w[k]) hits.push([k * 2, w[k]]);
+console.log('small values at/after prev region:', JSON.stringify(hits));
+console.log('memory bytes', mem.byteLength);

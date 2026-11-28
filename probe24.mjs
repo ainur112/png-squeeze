@@ -1,0 +1,33 @@
+import { readFileSync } from 'node:fs';
+import { LADDER } from './kernel.mjs';
+const { instance: inst } = await WebAssembly.instantiate(readFileSync('./parser.wasm'), {});
+const n = 40000;
+const src = new Uint8Array(n);
+for (let i = 0; i < n; i++) src[i] = (i * 37 + (i >> 5)) & 0xff;
+const ln = LADDER.length;
+inst.exports.memory.grow(Math.ceil((n * 200 + 2097152) / 65536));
+const mem = new Uint8Array(inst.exports.memory.buffer);
+let at = 0;
+const take = (b) => { const p = at; at += (b + 15) & ~15; return p; };
+const pSrc = take(n), pHead = take(65536 * 4), pPrev = take(n * 4), pLadder = take(ln * 2), pTable = take(n * ln * 2), pLongest = take(n * 2), pLongestDist = take(n * 2);
+mem.set(src, pSrc);
+mem.set(new Uint8Array(LADDER.buffer), pLadder);
+const head = new Int32Array(inst.exports.memory.buffer, pHead, 65536);
+head.fill(-1);
+inst.exports.build(pSrc, 200, 32, pHead, pPrev, pLadder, ln, pTable, pLongest, pLongestDist);
+const h = (i) => (src[i] * 506832829 ^ (src[i + 1] << 11) ^ (src[i + 2] << 6) ^ src[i + 3]) & 0xffff;
+const prev = new Int32Array(inst.exports.memory.buffer, pPrev, n);
+// JS expected head/prev over the first 200 positions
+const jsHead = new Int32Array(65536).fill(-1);
+const jsPrev = new Int32Array(n).fill(-1);
+for (let i = 0; i + 4 <= 200; i++) { jsPrev[i] = jsHead[h(i)]; jsHead[h(i)] = i; }
+console.log('h(80)', h(80), 'wasm head', head[h(80)], 'js head', jsHead[h(80)]);
+console.log('wasm prev[199]', prev[199], 'js prev[199]', jsPrev[199]);
+let bad = 0;
+for (let k = 0; k < 65536; k++) if (head[k] !== jsHead[k]) bad++;
+console.log('longest[80]', new Uint16Array(inst.exports.memory.buffer, pLongest, n)[80], 'longestDist', new Uint16Array(inst.exports.memory.buffer, pLongestDist, n)[80]);
+console.log('row80', [...new Uint16Array(inst.exports.memory.buffer, pTable, n * ln).subarray(80 * ln, 80 * ln + 4)]);
+console.log('head entries differing', bad);
+let bprev = 0;
+for (let i = 0; i < 200; i++) if (prev[i] !== jsPrev[i]) bprev++;
+console.log('prev entries differing', bprev);
